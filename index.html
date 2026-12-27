@@ -9,6 +9,7 @@
 <meta name="theme-color" content="#0F1012" media="(prefers-color-scheme: dark)">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-title" content="Splitwizer">
 <link rel="apple-touch-icon" href="icon-180.png">
 <style>
 :root {
@@ -75,6 +76,7 @@ main h1 { margin-bottom: 20px; }
 .welcome { padding-top: 22vh; }
 .welcome h1 { margin-bottom: 10px; }
 .welcome p { margin-bottom: 26px; color: var(--muted); max-width: 36ch; }
+.welcome .link { margin-top: 12px; }
 
 /* Bottom bar */
 .dock { position: fixed; z-index: 5; inset: auto 0 0; padding: 32px 20px calc(18px + env(safe-area-inset-bottom)); background: linear-gradient(transparent, var(--bg) 55%); pointer-events: none; }
@@ -113,6 +115,7 @@ fieldset { border: 0; padding: 0; margin: 18px 0 0; min-width: 0; }
 .input[aria-invalid=true] { border-color: var(--neg); }
 .err { margin-top: 6px; font-size: 15px; color: var(--neg); }
 .err:empty { display: none; }
+.last { margin-top: 12px; }
 .pick { display: flex; align-items: center; gap: 13px; min-height: 52px; border-top: 1px solid var(--line); }
 .pick:first-child, p + .pick, .ring + .pick { border-top: 0; }
 p + .pick { margin-top: 6px; }
@@ -170,6 +173,7 @@ tfoot th, tfoot td { font-weight: 600; border-bottom: 0; }
 <dialog id="sheet" aria-labelledby="sheet-title"></dialog>
 <div id="toast-home"><div id="toast" role="status" hidden></div></div>
 <section id="print"></section>
+<input type="file" id="backup-file" accept=".json,application/json" hidden>
 
 <script>
 'use strict';
@@ -180,26 +184,137 @@ const OLD_KEY = 'splitter-v1'; // the app's first name; keeps groups saved befor
 const CURRENCIES = { USD: 'US dollar', EUR: 'Euro', GBP: 'British pound', INR: 'Indian rupee', NPR: 'Nepalese rupee', CAD: 'Canadian dollar', AUD: 'Australian dollar', AED: 'UAE dirham', SGD: 'Singapore dollar', MXN: 'Mexican peso', JPY: 'Japanese yen' };
 const REGION = { US: 'USD', GB: 'GBP', IN: 'INR', NP: 'NPR', CA: 'CAD', AU: 'AUD', AE: 'AED', SG: 'SGD', MX: 'MXN', JP: 'JPY', DE: 'EUR', FR: 'EUR', ES: 'EUR', IT: 'EUR', NL: 'EUR', IE: 'EUR', PT: 'EUR' };
 
-let state = load();
+let state = { groups: [] };
 let tab = 'overview';
 
-function load() {
-  let raw = null;
+/* ---------- Saving ----------
+   Groups live in localStorage, with a second copy in IndexedDB in case the first is lost or damaged.
+   Every change starts from the latest saved data, so two open tabs can't overwrite each other. */
+let lastRaw = null;
+
+const isId = v => typeof v === 'string' && /^[\w-]{1,40}$/.test(v) && !(v in {});
+const isText = v => typeof v === 'string' && v.trim() !== '' && v.length <= 200;
+const isCents = v => Number.isSafeInteger(v) && v > 0 && v <= 1e12;
+const isDate = v => /^\d{4}-\d{2}-\d{2}$/.test(v);
+const allUnique = list => new Set(list).size === list.length;
+
+function validGroup(g) {
   try {
-    raw = localStorage.getItem(KEY) || localStorage.getItem(OLD_KEY);
-    const s = JSON.parse(raw);
-    if (s && Array.isArray(s.groups)) return s;
-  } catch (e) {
-    try { if (raw) localStorage.setItem(KEY + '-backup', raw); } catch (_) {}
-  }
-  return { groups: [] };
+    const ids = g.members.map(m => m.id), here = id => ids.includes(id);
+    const validEntry = e => {
+      if (!isId(e.id) || !isCents(e.amount) || !isDate(e.date) || !Number.isFinite(e.created)) return false;
+      if (e.type === 'payment') return here(e.from) && here(e.to) && e.from !== e.to;
+      if (e.type !== 'expense' || !isText(e.title) || !here(e.paidBy)) return false;
+      if (e.mode === 'equal') return e.with.length > 0 && allUnique(e.with) && e.with.every(here);
+      const parts = Object.entries(e.exact);
+      return e.mode === 'exact' && parts.every(([id, v]) => here(id) && isCents(v)) && parts.reduce((t, [, v]) => t + v, 0) === e.amount;
+    };
+    return isId(g.id) && isText(g.name) && Object.keys(CURRENCIES).includes(g.currency)
+      && ids.length > 1 && ids.every(isId) && allUnique(ids) && g.members.every(m => isText(m.name))
+      && g.entries.every(validEntry) && allUnique(g.entries.map(e => e.id));
+  } catch (e) { return false; }
 }
-function commit() {
+// Returns the usable groups, and whether anything had to be left out. Null if it isn't our data at all.
+function parseGroups(raw) {
+  try {
+    const all = JSON.parse(raw).groups;
+    const groups = all.filter(validGroup);
+    return allUnique(groups.map(g => g.id)) ? { groups, damaged: groups.length < all.length } : null;
+  } catch (e) { return null; }
+}
+
+function readSaved() {
+  try { return localStorage.getItem(KEY) || localStorage.getItem(OLD_KEY); } catch (e) { return null; }
+}
+// Also drops the save under the old name, so an out-of-date copy can never come back later.
+function writeSaved(raw) {
+  localStorage.setItem(KEY, raw);
+  localStorage.removeItem(OLD_KEY);
+  lastRaw = raw;
+}
+// Picks up changes saved by another tab.
+function refresh() {
+  const raw = readSaved();
+  if (!raw || raw === lastRaw) return;
+  const found = parseGroups(raw);
+  if (found && !found.damaged) { state = { groups: found.groups }; lastRaw = raw; }
+}
+function save() {
+  const raw = JSON.stringify(state);
   let ok = true;
-  try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { ok = false; }
+  try { writeSaved(raw); } catch (e) { ok = false; }
+  secondCopy.write(raw);
   render();
-  if (!ok) toast("This browser won't let Splitwizer save. Changes will be lost when you close the page.");
+  if (!ok) toast("Your browser is blocking saving. Save a backup so you don't lose this.");
+  keepStorage();
+  return ok;
 }
+function changeGroups(fn) { refresh(); fn(); return save(); }
+// Edits one group; fn can return false to back out. Returns 'saved', 'unsaved', or 'stale' when another tab made the edit impossible.
+function changeGroup(g, fn) {
+  refresh();
+  const at = state.groups.findIndex(x => x.id === g.id);
+  let next = at < 0 ? null : JSON.parse(JSON.stringify(state.groups[at]));
+  if (next && fn(next) === false) next = null;
+  if (!next || !validGroup(next)) {
+    render();
+    toast('This group changed in another tab. Check it and try again.');
+    return 'stale';
+  }
+  state.groups[at] = next;
+  return save() ? 'saved' : 'unsaved';
+}
+
+const secondCopy = {
+  open() {
+    return this.db ||= new Promise((done, fail) => {
+      const req = indexedDB.open('splitwizer', 1);
+      req.onupgradeneeded = () => req.result.createObjectStore('saved');
+      req.onsuccess = () => done(req.result);
+      req.onerror = req.onblocked = () => fail(req.error);
+    });
+  },
+  async write(raw) {
+    try { (await this.open()).transaction('saved', 'readwrite').objectStore('saved').put(raw, 'groups'); } catch (e) { this.db = null; }
+  },
+  read() {
+    const get = this.open().then(db => new Promise((done, fail) => {
+      const req = db.transaction('saved').objectStore('saved').get('groups');
+      req.onsuccess = () => done(req.result || null);
+      req.onerror = () => fail(req.error);
+    }));
+    return Promise.race([get, new Promise(done => setTimeout(done, 1500, null))]).catch(() => null);
+  },
+};
+// Asks the browser not to clear the saved groups when the device runs low on space.
+let askedToKeep = false;
+function keepStorage() {
+  if (askedToKeep || !state.groups.length || !navigator.storage || !navigator.storage.persist) return;
+  askedToKeep = true;
+  navigator.storage.persist().catch(() => {});
+}
+
+async function start() {
+  const raw = readSaved();
+  const first = raw && parseGroups(raw);
+  if (first && !first.damaged) {
+    state = { groups: first.groups };
+    lastRaw = raw;
+    try { writeSaved(raw); } catch (e) {}
+    render();
+    secondCopy.write(raw);
+    keepStorage();
+    return;
+  }
+  const second = parseGroups(await secondCopy.read());
+  const best = [first, second].filter(Boolean).sort((a, b) => b.groups.length - a.groups.length)[0];
+  if (raw) try { localStorage.setItem(KEY + '-damaged', raw); } catch (e) {}
+  if (!best || (!best.groups.length && !raw)) return render();
+  state = { groups: best.groups };
+  save();
+  toast(best.damaged ? "Some saved data was damaged. Everything readable is here." : 'Your groups were recovered');
+}
+
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const $ = (s, r = document) => r.querySelector(s);
@@ -315,11 +430,12 @@ function welcomePage() {
     <h1>Splitwizer</h1>
     <p>Make a group, add who paid for what, and see who pays who.</p>
     <button class="btn primary" data-act="new-group">Create a group</button>
+    <div><button class="link" data-act="restore">Restore a backup</button></div>
   </section>`;
 }
 
 function homePage() {
-  return `<div class="bar"><span class="muted">Splitwizer</span></div><h1>Groups</h1>
+  return `<div class="bar"><span class="muted">Splitwizer</span><button data-act="backup">Backup</button></div><h1>Groups</h1>
   <div class="panel">${state.groups.map(g => {
     const left = settle(balances(g)).length;
     const status = !g.entries.length ? '' : left ? `${left} to settle` : 'Settled';
@@ -380,10 +496,12 @@ function settleSheet(g) {
     const now = Date.now();
     const made = $$('input:checked', sheet).map((box, i) => ({ id: uid(), type: 'payment', ...transfers[box.value], date: today(), created: now + i }));
     if (!made.length) return;
-    g.entries.push(...made);
     sheet.close();
-    commit();
-    toast(`${plural(made.length, 'payment')} saved`, () => { g.entries = g.entries.filter(e => !made.includes(e)); commit(); });
+    // If another tab changed the balances, these payments may be wrong, so leave the group alone.
+    const same = now => JSON.stringify(settle(balances(now))) === JSON.stringify(transfers);
+    const done = changeGroup(g, now => same(now) && now.entries.push(...made));
+    const ids = made.map(e => e.id);
+    if (done === 'saved') toast(`${plural(made.length, 'payment')} saved`, () => changeGroup(g, now => { now.entries = now.entries.filter(e => !ids.includes(e.id)); }));
   },
   () => { $('#save-pay').disabled = !$('input:checked', sheet); });
 }
@@ -424,10 +542,7 @@ function summarySheet(g) {
       ...summaryRows(g).map(x => [x.title, x.by, x.date, x.amount, ...x.moves]),
       ['Balance', '', '', '', ...g.members.map(m => bal[m.id])], [],
       ['From', 'To', '', 'Amount'], ...settle(bal).map(t => [nameOf(g, t.from), nameOf(g, t.to), '', t.amount])];
-    const url = URL.createObjectURL(new Blob(['\ufeff' + lines.map(l => l.map(cell).join(',')).join('\r\n')], { type: 'text/csv' }));
-    const a = Object.assign(document.createElement('a'), { href: url, download: `${g.name.replace(/[\\/:*?"<>|]/g, ' ').trim()}.csv` });
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    download(new Blob(['\ufeff' + lines.map(l => l.map(cell).join(',')).join('\r\n')], { type: 'text/csv' }), `${g.name.replace(/[\\/:*?"<>|]/g, ' ').trim()}.csv`);
   };
 }
 
@@ -489,7 +604,7 @@ function expenseForm(g, old) {
     </fieldset>
   </div>
   <footer>${old ? '<button type="button" class="btn danger" id="f-delete">Delete</button>' : ''}<button class="btn primary">Save</button></footer>`,
-  save, update);
+  submit, update);
 
   $('#f-mode').onclick = () => { mode = mode === 'equal' ? 'exact' : 'equal'; setErr('split'); update(); };
   if (old) $('#f-delete').onclick = () => { sheet.close(); removeEntry(g, old, 'Expense deleted'); };
@@ -527,7 +642,7 @@ function expenseForm(g, old) {
       if (t.type === 'checkbox' || t.dataset.exact || t.id === 'f-amount') setErr('split');
     }
   }
-  function save() {
+  function submit() {
     const r = read(), title = $('#f-title').value.trim(), payer = $('#f-payer').value;
     const ok = [
       setErr('amount', r.amount ? '' : `Enter an amount, like ${plain(2450, cur)}`),
@@ -545,17 +660,20 @@ function expenseForm(g, old) {
       return;
     }
     const e = { id, type: 'expense', title, amount: r.amount, paidBy: payer, date: $('#f-date').value || today(), mode: r.mode, with: r.mode === 'equal' ? r.ids : Object.keys(r.exact), exact: r.mode === 'exact' ? r.exact : {}, created: old ? old.created : Date.now() };
-    if (old) g.entries[g.entries.indexOf(old)] = e; else g.entries.push(e);
+    if (!isDate(e.date)) e.date = today();
+    const done = changeGroup(g, now => {
+      const at = now.entries.findIndex(x => x.id === id);
+      if (at < 0) now.entries.push(e); else now.entries[at] = e;
+    });
+    if (done === 'stale') return;
     sheet.close();
-    commit();
-    toast(old ? 'Changes saved' : 'Expense added');
+    if (done === 'saved') toast(old ? 'Changes saved' : 'Expense added');
   }
 }
 
 function removeEntry(g, e, msg) {
-  g.entries = g.entries.filter(x => x !== e);
-  commit();
-  toast(msg, () => { g.entries.push(e); commit(); });
+  const done = changeGroup(g, now => { now.entries = now.entries.filter(x => x.id !== e.id); });
+  if (done === 'saved') toast(msg, () => changeGroup(g, now => { if (!now.entries.some(x => x.id === e.id)) now.entries.push(e); }));
 }
 
 /* ---------- Group form ---------- */
@@ -580,7 +698,7 @@ function groupForm(old) {
       <button type="button" class="link" id="add-person">Add person</button>
     </fieldset>
   </div>
-  <footer>${old ? '<button type="button" class="btn danger" id="g-delete">Delete group</button>' : ''}<button class="btn primary">${old ? 'Save' : 'Create group'}</button></footer>`, save);
+  <footer>${old ? '<button type="button" class="btn danger" id="g-delete">Delete group</button>' : ''}<button class="btn primary">${old ? 'Save' : 'Create group'}</button></footer>`, submit);
 
   const people = $('#people');
   const addRow = () => { people.insertAdjacentHTML('beforeend', row()); people.lastElementChild.firstElementChild.focus(); };
@@ -603,15 +721,17 @@ function groupForm(old) {
     $('#add-person').focus();
   };
   if (old) $('#g-delete').onclick = () => {
-    const at = state.groups.indexOf(old);
-    state.groups.splice(at, 1);
+    let gone, at;
     sheet.close();
     location.hash = '';
-    commit();
-    toast(`${old.name} deleted`, () => { state.groups.splice(at, 0, old); commit(); });
+    const ok = changeGroups(() => {
+      at = state.groups.findIndex(x => x.id === old.id);
+      if (at >= 0) [gone] = state.groups.splice(at, 1);
+    });
+    if (ok && gone) toast(`${gone.name} deleted`, () => changeGroups(() => { if (!state.groups.some(x => x.id === gone.id)) state.groups.splice(at, 0, gone); }));
   };
 
-  function save() {
+  function submit() {
     const name = $('#g-name').value.trim();
     const rows = $$('input', people).map(i => ({ input: i, id: i.dataset.member, name: i.value.trim() }));
     const blank = rows.find(r => !r.name && locked(r.input));
@@ -628,14 +748,80 @@ function groupForm(old) {
       members.push({ id: was ? was.id : uid(), name: r.name });
     }
     const currency = $('#g-cur').value;
+    if (old) {
+      const done = changeGroup(old, now => Object.assign(now, { name, currency, members }));
+      if (done === 'stale') return;
+      sheet.close();
+      if (done === 'saved') toast('Changes saved');
+      return;
+    }
     sheet.close();
-    if (old) { Object.assign(old, { name, currency, members }); commit(); toast('Changes saved'); return; }
     const g = { id: uid(), name, currency, members, entries: [] };
-    state.groups.unshift(g);
     tab = 'overview';
     location.hash = 'g/' + g.id;
-    commit();
+    changeGroups(() => state.groups.unshift(g));
   }
+}
+
+/* ---------- Backup ---------- */
+const BACKED_UP = 'splitwizer-backed-up';
+function backupSheet() {
+  let last = null;
+  try { last = localStorage.getItem(BACKED_UP); } catch (e) {}
+  openSheet(`${sheetHead('Backup')}
+  <div class="fields"><p>Your groups are saved on this device only. Keep a backup file somewhere safe to get them back, or to move them to another phone.</p>
+    <p class="muted last">${isDate(last) ? `Last backup: ${dayLabel(last)}` : 'No backup yet'}</p></div>
+  <footer><button type="button" class="btn" data-act="restore">Restore</button><button class="btn primary">Save backup</button></footer>`, saveBackup);
+}
+async function saveBackup() {
+  refresh();
+  const name = `splitwizer-backup-${today()}.json`;
+  const file = new File([JSON.stringify({ app: 'splitwizer', version: 1, saved: today(), groups: state.groups })], name, { type: 'application/json' });
+  let shared = false;
+  if (matchMedia('(pointer: coarse)').matches && navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file] }); shared = true; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  if (!shared) download(file, name);
+  try { localStorage.setItem(BACKED_UP, today()); } catch (e) {}
+  if (sheet.open) sheet.close();
+  toast('Backup saved');
+}
+function download(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = Object.assign(document.createElement('a'), { href: url, download: name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+$('#backup-file').addEventListener('change', async ev => {
+  const file = ev.target.files[0];
+  if (!file) return;
+  const text = file.size < 2e7 ? await file.text().catch(() => '') : '';
+  ev.target.value = '';
+  reviewBackup(text);
+});
+function reviewBackup(text) {
+  const found = parseGroups(text);
+  if (sheet.open) sheet.close();
+  if (!found || !found.groups.length) return toast("That file isn't a Splitwizer backup, or it has no groups in it.");
+  refresh();
+  const replaced = found.groups.filter(b => state.groups.some(g => g.id === b.id));
+  openSheet(`${sheetHead('Restore backup')}
+  <div class="fields"><p>This file has ${plural(found.groups.length, 'group')}: ${esc(found.groups.map(g => g.name).join(', '))}.</p>
+    ${replaced.length ? `<p class="last">Already on this device, and will go back to how they were in the backup: ${esc(replaced.map(g => g.name).join(', '))}.</p>` : ''}
+    ${found.damaged ? '<p class="last neg">Some groups in this file are damaged and will be left out.</p>' : ''}</div>
+  <footer><button type="button" class="btn" data-act="close">Cancel</button><button class="btn primary">Restore</button></footer>`, () => {
+    let before;
+    sheet.close();
+    const ok = changeGroups(() => {
+      before = state.groups;
+      const byId = new Map(found.groups.map(g => [g.id, g]));
+      const kept = before.map(g => { const b = byId.get(g.id) || g; byId.delete(g.id); return b; });
+      state.groups = [...kept, ...byId.values()];
+    });
+    if (ok) toast(`${plural(found.groups.length, 'group')} restored`, () => changeGroups(() => { state.groups = before; }));
+  });
 }
 
 /* ---------- Toast and clipboard ---------- */
@@ -672,6 +858,8 @@ document.addEventListener('click', ev => {
   const g = currentGroup(), d = b.dataset;
   switch (d.act) {
     case 'new-group': return groupForm();
+    case 'backup': return backupSheet();
+    case 'restore': return $('#backup-file').click();
     case 'edit-group': return groupForm(g);
     case 'add': return expenseForm(g);
     case 'edit': return expenseForm(g, g.entries.find(e => e.id === d.id));
@@ -691,12 +879,14 @@ document.addEventListener('click', ev => {
 sheet.addEventListener('submit', ev => { ev.preventDefault(); onSubmit(); });
 sheet.addEventListener('input', ev => { if (onInput) onInput(ev); });
 window.addEventListener('hashchange', () => { if (sheet.open) sheet.close(); render(); scrollTo(0, 0); });
-window.addEventListener('storage', ev => { if (ev.key === KEY) { if (sheet.open) sheet.close(); state = load(); render(); } });
-render();
+// Coming back to the app: pick up other tabs' changes and refresh "Today". An open form is left alone.
+const wake = () => { if (document.hidden) return; refresh(); if (!sheet.open) render(); };
+window.addEventListener('storage', wake);
+window.addEventListener('pageshow', ev => { if (ev.persisted) wake(); });
+document.addEventListener('visibilitychange', wake);
+start();
 
-// Hosted extras: work offline, and ask the browser to keep the saved groups.
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
-if (state.groups.length && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 </script>
 </body>
 </html>

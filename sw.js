@@ -1,27 +1,28 @@
-// Lets Splitwizer open without internet. Always tries the network first, so updates show up right away.
+// Opens Splitwizer from the copy on this device, so it's instant and works without internet.
+// Each time it's used online, a fresh copy is fetched in the background for the next open.
 const CACHE = 'splitwizer';
 const FILES = ['./', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {
   self.skipWaiting();
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)));
+  e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))));
 });
+
 self.addEventListener('activate', e => e.waitUntil(
   caches.keys()
     .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
     .then(() => self.clients.claim())
 ));
+
 self.addEventListener('fetch', e => {
-  if (e.request.method !== 'GET' || !e.request.url.startsWith(self.registration.scope)) return;
-  e.respondWith(
-    fetch(e.request).then(res => {
-      if (res.ok) {
-        const copy = res.clone();
-        e.waitUntil(caches.open(CACHE).then(c => c.put(e.request, copy)));
-      }
-      return res;
-    }).catch(() => caches.open(CACHE).then(async c =>
-      await c.match(e.request, { ignoreSearch: true }) || (e.request.mode === 'navigate' && await c.match('./')) || Response.error()
-    ))
-  );
+  const { request } = e;
+  if (request.method !== 'GET' || !request.url.startsWith(self.registration.scope)) return;
+  const key = request.mode === 'navigate' ? './' : request.url;
+
+  const fresh = fetch(request.mode === 'navigate' ? './' : request.url, { cache: 'no-cache' }).then(async res => {
+    if (res.ok && !res.redirected) await (await caches.open(CACHE)).put(key, res.clone());
+    return res;
+  });
+  e.waitUntil(fresh.catch(() => {}));
+  e.respondWith(caches.open(CACHE).then(c => c.match(key)).then(saved => saved || fresh));
 });
