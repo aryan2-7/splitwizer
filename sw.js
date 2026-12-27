@@ -1,4 +1,4 @@
-// Lets Splitter open without internet. Always tries the network first, so updates show up right away.
+// Lets Splitwizer open without internet. Always tries the network first, so updates show up right away.
 const CACHE = 'splitter';
 const FILES = ['./', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 

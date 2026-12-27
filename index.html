@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Splitter</title>
+<title>Splitwizer</title>
 <meta name="description" content="Split costs with friends and see who pays who.">
 <meta name="theme-color" content="#F3F3F5" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#0F1012" media="(prefers-color-scheme: dark)">
@@ -197,7 +197,7 @@ function commit() {
   let ok = true;
   try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { ok = false; }
   render();
-  if (!ok) toast("This browser won't let Splitter save. Changes will be lost when you close the page.");
+  if (!ok) toast("This browser won't let Splitwizer save. Changes will be lost when you close the page.");
 }
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -305,20 +305,20 @@ const currentGroup = () => state.groups.find(g => '#g/' + g.id === location.hash
 
 function render() {
   const g = currentGroup();
-  document.title = g ? `${g.name} · Splitter` : 'Splitter';
+  document.title = g ? `${g.name} · Splitwizer` : 'Splitwizer';
   $('#app').innerHTML = g ? groupPage(g) : state.groups.length ? homePage() : welcomePage();
 }
 
 function welcomePage() {
   return `<section class="welcome">
-    <h1>Splitter</h1>
+    <h1>Splitwizer</h1>
     <p>Make a group, add who paid for what, and see who pays who.</p>
     <button class="btn primary" data-act="new-group">Create a group</button>
   </section>`;
 }
 
 function homePage() {
-  return `<div class="bar"><span class="muted">Splitter</span></div><h1>Groups</h1>
+  return `<div class="bar"><span class="muted">Splitwizer</span></div><h1>Groups</h1>
   <div class="panel">${state.groups.map(g => {
     const left = settle(balances(g)).length;
     const status = !g.entries.length ? '' : left ? `${left} to settle` : 'Settled';
