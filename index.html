@@ -175,7 +175,8 @@ tfoot th, tfoot td { font-weight: 600; border-bottom: 0; }
 'use strict';
 
 /* ---------- Data ---------- */
-const KEY = 'splitter-v1';
+const KEY = 'splitwizer-v1';
+const OLD_KEY = 'splitter-v1'; // the app's first name; keeps groups saved before the rename
 const CURRENCIES = { USD: 'US dollar', EUR: 'Euro', GBP: 'British pound', INR: 'Indian rupee', NPR: 'Nepalese rupee', CAD: 'Canadian dollar', AUD: 'Australian dollar', AED: 'UAE dirham', SGD: 'Singapore dollar', MXN: 'Mexican peso', JPY: 'Japanese yen' };
 const REGION = { US: 'USD', GB: 'GBP', IN: 'INR', NP: 'NPR', CA: 'CAD', AU: 'AUD', AE: 'AED', SG: 'SGD', MX: 'MXN', JP: 'JPY', DE: 'EUR', FR: 'EUR', ES: 'EUR', IT: 'EUR', NL: 'EUR', IE: 'EUR', PT: 'EUR' };
 
@@ -185,7 +186,7 @@ let tab = 'overview';
 function load() {
   let raw = null;
   try {
-    raw = localStorage.getItem(KEY);
+    raw = localStorage.getItem(KEY) || localStorage.getItem(OLD_KEY);
     const s = JSON.parse(raw);
     if (s && Array.isArray(s.groups)) return s;
   } catch (e) {
