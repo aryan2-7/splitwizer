@@ -1,7 +1,7 @@
 // Opens Splitwizer from the copy on this device, so it's instant and works without internet.
 // Each time it's used online, a fresh copy is fetched in the background for the next open.
 const CACHE = 'splitwizer';
-const FILES = ['./', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
+const FILES = ['./', 'manifest.webmanifest', 'icon-gold-180.png', 'icon-gold-192.png', 'icon-gold-512.png'];
 
 self.addEventListener('install', e => {
   self.skipWaiting();
